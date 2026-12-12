@@ -38,9 +38,10 @@ button.gh{background:var(--card);color:var(--ink);border:1px solid var(--ln)}
 <script>
 {
 const FAKE=/[?&]fake=1/.test(location.search);
-const MODELS={leger:{id:'Qwen2.5-1.5B-Instruct-q4f16_1-MLC',nom:'IA légère (≈ 1 Go, conseillée sur iPhone)',ctx:0},fort:{id:'Qwen2.5-3B-Instruct-q4f16_1-MLC',nom:'IA forte (≈ 1,8 Go, écrit mieux mais plus lourde)',ctx:0}};
-const ctxOf=k=>k==='leger'?8192:6144;
+const MODELS={leger:{id:'Qwen2.5-1.5B-Instruct-q4f16_1-MLC',nom:'IA légère (≈ 1 Go, conseillée sur iPhone)',ctx:0},fort:{id:'Qwen2.5-3B-Instruct-q4f16_1-MLC',nom:'IA forte (≈ 1,8 Go, écrit mieux mais plus lourde)',ctx:0},tresfort:{id:'Qwen2.5-7B-Instruct-q4f16_1-MLC',nom:'IA très forte (≈ 5 Go, ordinateur avec carte NVIDIA seulement)',ctx:0,pc:1}};
+const ctxOf=k=>k==='leger'?8192:k==='fort'?6144:6144;
 const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+if(IOS)delete MODELS.tresfort;
 const lsg=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lss=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
 const curModel=()=>MODELS[lsg('ec_model')]?lsg('ec_model'):'leger';
 const WEBLLM='https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm';
@@ -77,7 +78,7 @@ const userApi=Object.freeze({async id(){return'local'}});
 
 /* ---------- IA sur l'appareil ---------- */
 let eng=null,engP=null,vis=null,visP=null,queue=Promise.resolve();
-const SYS="Tu es l'IA d'une appli d'histoires interactives en français. Respecte exactement les consignes et le format demandés. Quand on te demande du JSON, réponds uniquement avec un objet JSON valide, sans texte autour.";
+const SYS="Tu es l'IA d'une appli d'histoires interactives en français. Respecte exactement les consignes et le format demandés. Quand on te demande du JSON, réponds uniquement avec un objet JSON valide, sans texte autour. Dans une histoire, ne répète jamais l'action de la joueuse : écris la SUITE (ce qui se passe ensuite, les réactions et les répliques des personnages), en restant fidèle aux personnages et à ce qui s'est déjà passé.";
 function pill(t){const p=$('pill');if(!t){p.hidden=true;return}p.textContent=t;p.hidden=false}
 function gpuOK(){return!!navigator.gpu}
 let lastProg='',stage='';
@@ -134,6 +135,14 @@ function repairJSON(t){try{let s=String(t||'');const a=s.indexOf('{');if(a<0)ret
   let cut=s.slice(0,lastSafe||s.length);
   const st2=[];ins=false;esc=false;for(const ch of cut){if(ins){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')ins=false;continue}if(ch==='"')ins=true;else if(ch==='{'||ch==='[')st2.push(ch==='{'?'}':']');else if(ch==='}'||ch===']')st2.pop()}
   if(ins)cut+='"';cut=cut.replace(/,\s*$/,'');const r=cut+st2.reverse().join('');return JSON.stringify(JSON.parse(r))}catch(e){return null}}
+const DROP=['PHOTOTHÈQUE','AUTRES COMPTES DU RÉSEAU','MESSAGES PRIVÉS RÉCENTS','DERNIÈRES PUBLICATIONS','ACTIVITÉ RÉCENTE SUR LE RÉSEAU'];
+function compact(s,max){if(s.length<=max)return s;
+  let b=s.split('\n\n');const hd=x=>x.split('\n')[0].replace(/\s*:\s*$/,'').trim();
+  for(const h of DROP){const i=b.findIndex(x=>hd(x)===h);if(i>=0&&b[i].includes('\n'))b[i]=b[i].split('\n')[0]+'\n(omis pour gagner de la place)';if(b.join('\n\n').length<=max)return b.join('\n\n')}
+  for(const h of["DERNIERS ÉVÉNEMENTS DE L'HISTOIRE",'PERSONNAGES','FAITS À NE JAMAIS OUBLIER']){const i=b.findIndex(x=>hd(x)===h);if(i<0)continue;const L=b[i].split('\n');
+    while(L.length>3&&b.join('\n\n').length>max){if(h==="DERNIERS ÉVÉNEMENTS DE L'HISTOIRE")L.splice(1,1);else L.splice(L.length-1,1);b[i]=L.join('\n')}
+    if(b.join('\n\n').length<=max)return b.join('\n\n')}
+  return shorten(b.join('\n\n'),max)}
 function shorten(s,max){if(s.length<=max)return s;const a=Math.floor(max*.45),b=max-a;return s.slice(0,a)+'\n[…]\n'+s.slice(-b)}
 let busyN=0,idleT=null,WK=null;
 async function resetEngine(){const old=eng;eng=null;engP=null;try{if(old&&old.unload)await old.unload()}catch(x){}try{if(WK)WK.terminate()}catch(x){}WK=null}
@@ -156,7 +165,7 @@ async function runLLM2(msgs,json){
   const ctx=ctxOf(curModel()),other=msgs.slice(0,-1).reduce((a,x)=>a+x.content.length,0);
   let max=Math.max(4000,Math.floor((ctx-(json?1800:1300)-400)*2.3)-other);
   for(let k=0;k<3;k++){
-    const m=msgs.map((x,i)=>i===msgs.length-1?{...x,content:shorten(x.content,max)}:x);
+    const m=msgs.map((x,i)=>i===msgs.length-1?{...x,content:compact(x.content,max)}:x);
     try{let mt=json?1800:1300,out=null;
       for(let t=0;t<2;t++){
         let r;const base={messages:m,temperature:t?.6:.8,top_p:.95,max_tokens:mt};
