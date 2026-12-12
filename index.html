@@ -25,7 +25,7 @@ input{font:inherit;font-size:22px;text-align:center;letter-spacing:.3em;padding:
 button,.file{font:inherit;font-weight:700;border:0;border-radius:999px;padding:12px 18px;min-height:48px;background:var(--ac);color:#fff;cursor:pointer;display:block;width:100%}
 button.gh{background:var(--card);color:var(--ink);border:1px solid var(--ln)}
 .err{color:var(--ac);font-size:14px;min-height:1.4em}
-#pill{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:4;background:var(--ink);color:var(--bg);font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;max-width:92vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer}
+#pill{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:4;background:var(--ink);color:var(--bg);font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;max-width:92vw;white-space:normal;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer}
 #dlg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:9;padding:20px}
 #dlg .box{background:var(--bg);border-radius:20px;padding:20px}
 </style>
@@ -38,7 +38,10 @@ button.gh{background:var(--card);color:var(--ink);border:1px solid var(--ln)}
 <script>
 {
 const FAKE=/[?&]fake=1/.test(location.search);
-const MODEL='Qwen2.5-3B-Instruct-q4f16_1-MLC';
+const MODELS={leger:{id:'Qwen2.5-1.5B-Instruct-q4f16_1-MLC',nom:'IA légère (≈ 1 Go, conseillée sur iPhone)',ctx:8192},fort:{id:'Qwen2.5-3B-Instruct-q4f16_1-MLC',nom:'IA forte (≈ 1,8 Go, écrit mieux mais plus lourde)',ctx:6144}};
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const lsg=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lss=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
+const curModel=()=>MODELS[lsg('ec_model')]?lsg('ec_model'):(IOS?'leger':'fort');
 const WEBLLM='https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm';
 const TJS='https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
 const VISION='onnx-community/Florence-2-base-ft';
@@ -76,18 +79,30 @@ let eng=null,engP=null,vis=null,visP=null,queue=Promise.resolve();
 const SYS="Tu es l'IA d'une appli d'histoires interactives en français. Respecte exactement les consignes et le format demandés. Quand on te demande du JSON, réponds uniquement avec un objet JSON valide, sans texte autour.";
 function pill(t){const p=$('pill');if(!t){p.hidden=true;return}p.textContent=t;p.hidden=false}
 function gpuOK(){return!!navigator.gpu}
+let lastProg='',stage='';
 function startEngine(){
   if(engP)return engP;
   if(FAKE){engP=Promise.resolve(eng={fake:true});return engP}
   engP=(async()=>{
+    stage='vérification de la carte graphique';
     if(!gpuOK())throw new Error("Cet appareil ne permet pas de faire tourner l'IA (WebGPU absent).");
     const ad=await navigator.gpu.requestAdapter();if(!ad||!ad.features.has('shader-f16'))throw new Error("La carte graphique ne gère pas le format de l'IA (shader-f16).");
-    const webllm=await import(WEBLLM);
+    stage="chargement du moteur d'IA";const webllm=await import(WEBLLM);
     pill("Préparation de l'IA…");
-    eng=await webllm.CreateWebWorkerMLCEngine(new Worker('worker.js',{type:'module'}),MODEL,{initProgressCallback:r=>{const p=Math.round((r.progress||0)*100);pill(p>=100?"IA prête":"IA : "+p+" % — "+(/cache/i.test(r.text||'')?'lecture':'téléchargement (1re fois, en Wi-Fi)'))}},{context_window_size:8192});
-    pill('IA prête');setTimeout(()=>pill(''),2500);return eng;
+    const prog=r=>{lastProg=r.text||'';const p=Math.round((r.progress||0)*100);pill(p>=100?"IA prête":"IA : "+p+" % — "+(/cache/i.test(r.text||'')?'lecture':'téléchargement (1re fois, en Wi-Fi)'))};
+    const mk=curModel(),M=MODELS[mk];lss('ec_loading',mk);
+    const tries=[['cache',true],['indexeddb',true],['indexeddb',false]];let lastErr=null;
+    for(const[cb,worker]of tries){
+      try{stage='téléchargement ('+cb+(worker?'':', sans worker')+')';
+        const appConfig={...webllm.prebuiltAppConfig,cacheBackend:cb,useIndexedDBCache:cb==='indexeddb'};
+        eng=worker?await webllm.CreateWebWorkerMLCEngine(new Worker('worker.js',{type:'module'}),M.id,{appConfig,initProgressCallback:prog},{context_window_size:M.ctx})
+                  :await webllm.CreateMLCEngine(M.id,{appConfig,initProgressCallback:prog},{context_window_size:M.ctx});
+        lss('ec_loading',null);pill('IA prête');setTimeout(()=>pill(''),2500);return eng;
+      }catch(e){lastErr=e;console.error(e);if(!/load failed|network|fetch|cache|quota|indexeddb|worker/i.test(String(e&&e.message||e)))break}
+    }
+    throw lastErr;
   })();
-  engP.catch(e=>{pill("IA indisponible : "+(e.message||e));engP=null});
+  engP.catch(e=>{lss('ec_loading',null);pill("IA indisponible ("+stage+") : "+(e&&e.message||e)+(lastProg?' — dernière étape : '+lastProg.slice(0,90):''));engP=null});
   return engP;
 }
 async function vision(){
@@ -177,7 +192,7 @@ function gate(...kids){$('gbox').replaceChildren(el('div',{className:'logo'},'É
 function pinScreen(title,sub){return new Promise(ok=>{const i=el('input',{type:'password',inputMode:'numeric',autocomplete:'off',placeholder:'••••',ariaLabel:'Code'});const er=el('div',{className:'err'});
   const go=()=>{const v=i.value.trim();if(v.length<4){er.textContent='Au moins 4 chiffres.';return}ok({v,er,i})};
   i.addEventListener('keydown',e=>{if(e.key==='Enter')go()});
-  gate(el('p',{style:'margin:0;font-weight:700'},title),sub?el('p',{className:'mu',style:'margin:0'},sub):null,i,er,el('button',{on:{click:go}},'Valider'));setTimeout(()=>i.focus(),50)})}
+  gate(el('p',{style:'margin:0;font-weight:700'},title),sub?el('p',{className:'mu',style:'margin:0'},sub):null,i,er,el('button',{on:{click:go}},'Valider'),el('button',{className:'gh',on:{click:settings}},"Réglages de l'IA"));setTimeout(()=>i.focus(),50)})}
 async function unlock(){
   const h=await kvGet('meta','pin');
   if(!h){for(;;){const a=await pinScreen('Choisis ton code',"Il protégera l'appli sur ce téléphone. Retiens-le bien : sans lui, il faudra tout réimporter.");const b=await pinScreen('Confirme ton code');if(a.v===b.v){await kvSet('meta','pin',await hash(a.v));return}await ask('Les codes sont différents','Recommence.',[['OK',0]])}}
@@ -192,10 +207,19 @@ async function launch(){
     .replace(":'/_blob/'+id;",":parent.__blobURL(id);");
   src=src.replace(/<head>/i,'<head><script>window.__FREE=true;window.claude=Object.freeze({use:n=>parent.__shim.use(n)});<\/script>');
   const f=$('app');f.srcdoc=src;f.hidden=false;$('gate').hidden=true;
-  startEngine();
+  const crashed=lsg('ec_loading');
+  if(crashed){lss('ec_loading',null);
+    if(crashed==='fort'){lss('ec_model','leger');pill("L'IA forte a fait planter la page : je passe à l'IA légère. Touche ici pour la charger.")}
+    else pill("Le chargement de l'IA a fait planter la page. Touche ici pour réessayer.");
+  }else startEngine();
 }
-window.__shell=Object.freeze({backup,importFile:async()=>{if(await importFile())location.reload()},lock,status:()=>eng?'prête':engP?'en chargement':'arrêtée',reload:()=>{engP=null;startEngine()}});
-$('pill').addEventListener('click',()=>{if(!engP&&!eng)startEngine()});
+window.__shell=Object.freeze({settings,backup,importFile:async()=>{if(await importFile())location.reload()},lock,status:()=>eng?'prête':engP?'en chargement':'arrêtée',reload:()=>{engP=null;startEngine()}});
+async function settings(){
+  const st=eng?'prête':engP?'en chargement':'arrêtée';
+  const v=await ask("Réglages de l'IA","IA choisie : "+MODELS[curModel()].nom+". État : "+st+".",[...Object.entries(MODELS).filter(([k])=>k!==curModel()).map(([k,m])=>['Passer à : '+m.nom,k]),...(eng||engP?[]:[["Charger l'IA maintenant",'go']]),['Fermer',null,1]]);
+  if(v==='go')startEngine();else if(v&&MODELS[v]){lss('ec_model',v);location.reload()}
+}
+$('pill').addEventListener('click',settings);
 (async()=>{
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   try{const c=document.createElement('canvas');c.width=c.height=180;const g=c.getContext('2d');const gr=g.createLinearGradient(0,0,180,180);gr.addColorStop(0,'#ff4f5e');gr.addColorStop(1,'#ffb03a');g.fillStyle=gr;g.fillRect(0,0,180,180);g.fillStyle='#fff';g.font='800 112px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText('É',90,98);
