@@ -202,7 +202,15 @@ function pinScreen(title,sub){return new Promise(ok=>{const i=el('input',{type:'
 async function unlock(){
   const h=await kvGet('meta','pin');
   if(!h){for(;;){const a=await pinScreen('Choisis ton code',"Il protégera l'appli sur ce téléphone. Retiens-le bien : sans lui, il faudra tout réimporter.");const b=await pinScreen('Confirme ton code');if(a.v===b.v){await kvSet('meta','pin',await hash(a.v));return}await ask('Les codes sont différents','Recommence.',[['OK',0]])}}
-  for(;;){const r=await pinScreen('Entre ton code');if(await hash(r.v)===h)return;r.er.textContent='Code incorrect.';await new Promise(z=>setTimeout(z,900))}
+  for(;;){const r=await pinScreen('Entre ton code',"Le code est propre à cet appareil : celui du téléphone et celui de l'ordinateur sont indépendants.");if(await hash(r.v)===h)return;r.er.textContent='Code incorrect.';
+    r.er.append(el('br'),el('button',{className:'gh',style:'margin-top:8px',on:{click:forgot}},'Code oublié ?'));await new Promise(z=>setTimeout(z,900))}
+}
+async function forgot(){
+  const v=await ask('Code oublié',"Je peux remettre l'appli à zéro sur CET appareil seulement : son code, ses histoires et ses photos seront effacés d'ici (rien ne change sur tes autres appareils). Tu pourras ensuite choisir un nouveau code et réimporter un fichier.",[['Tout effacer sur cet appareil','ok'],['Annuler',null,1]]);
+  if(v!=='ok')return;
+  for(const st of['docs','blobs','meta'])await tx(st,'readwrite',x=>{x.clear()});
+  try{for(const k of Object.keys(localStorage))if(k.startsWith('ec_'))localStorage.removeItem(k)}catch(e){}
+  location.reload();
 }
 async function lock(){$('app').hidden=true;$('app').removeAttribute('srcdoc');await unlock();await launch()}
 async function launch(){
