@@ -125,7 +125,13 @@ async function caption(blob){
   }catch(e){pill('');return'(photo non analysée : '+(e.message||e)+')'}
 }
 function shorten(s,max){if(s.length<=max)return s;const a=Math.floor(max*.45),b=max-a;return s.slice(0,a)+'\n[…]\n'+s.slice(-b)}
+let busyN=0,idleT=null;
+function unloadSoon(ms){clearTimeout(idleT);idleT=setTimeout(async()=>{if(busyN||!eng||eng.fake)return;const e=eng;eng=null;engP=null;try{await e.unload()}catch(x){}pill('');},ms)}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)unloadSoon(15000);else if(!busyN)unloadSoon(120000)});
 async function runLLM(msgs,json){
+  busyN++;clearTimeout(idleT);try{return await runLLM2(msgs,json)}finally{busyN--;unloadSoon(120000)}
+}
+async function runLLM2(msgs,json){
   const e=await startEngine();
   if(e.fake){await new Promise(r=>setTimeout(r,300));const u=msgs[msgs.length-1].content;
     if(/ACTION DE LA JOUEUSE/.test(u))return{text:JSON.stringify({recit:[{qui:'narrateur',texte:"(IA d'essai) La musique résonne sur le Boneyard."}],minutes:5,reseau:{},suggestions:['Danser']}),truncated:false};
@@ -211,7 +217,7 @@ async function launch(){
   if(crashed){lss('ec_loading',null);
     if(crashed==='fort'){lss('ec_model','leger');pill("L'IA forte a fait planter la page : je passe à l'IA légère. Touche ici pour la charger.")}
     else pill("Le chargement de l'IA a fait planter la page. Touche ici pour réessayer.");
-  }else startEngine();
+  }
 }
 window.__shell=Object.freeze({settings,backup,importFile:async()=>{if(await importFile())location.reload()},lock,status:()=>eng?'prête':engP?'en chargement':'arrêtée',reload:()=>{engP=null;startEngine()}});
 async function settings(){
