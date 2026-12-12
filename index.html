@@ -39,10 +39,10 @@ button.gh{background:var(--card);color:var(--ink);border:1px solid var(--ln)}
 {
 const FAKE=/[?&]fake=1/.test(location.search);
 const MODELS={leger:{id:'Qwen2.5-1.5B-Instruct-q4f16_1-MLC',nom:'IA légère (≈ 1 Go, conseillée sur iPhone)',ctx:0},fort:{id:'Qwen2.5-3B-Instruct-q4f16_1-MLC',nom:'IA forte (≈ 1,8 Go, écrit mieux mais plus lourde)',ctx:0}};
-const ctxOf=k=>k==='leger'?(IOS?8192:12288):(IOS?6144:12288);
+const ctxOf=k=>k==='leger'?8192:6144;
 const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const lsg=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lss=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
-const curModel=()=>MODELS[lsg('ec_model')]?lsg('ec_model'):(IOS?'leger':'fort');
+const curModel=()=>MODELS[lsg('ec_model')]?lsg('ec_model'):'leger';
 const WEBLLM='https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm';
 const TJS='https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
 const VISION='onnx-community/Florence-2-base-ft';
@@ -96,14 +96,14 @@ function startEngine(){
     for(const[cb,worker]of tries){
       try{stage='téléchargement ('+cb+(worker?'':', sans worker')+')';
         const appConfig={...webllm.prebuiltAppConfig,cacheBackend:cb,useIndexedDBCache:cb==='indexeddb'};
-        eng=worker?await webllm.CreateWebWorkerMLCEngine(new Worker('worker.js',{type:'module'}),M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk)})
+        eng=worker?await webllm.CreateWebWorkerMLCEngine(WK=new Worker('worker.js',{type:'module'}),M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk)})
                   :await webllm.CreateMLCEngine(M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk)});
         lss('ec_loading',null);pill('IA prête');setTimeout(()=>pill(''),2500);return eng;
-      }catch(e){lastErr=e;console.error(e);if(!/load failed|network|fetch|cache|quota|indexeddb|worker/i.test(String(e&&e.message||e)))break}
+      }catch(e){lastErr=e;console.error(e);try{if(WK)WK.terminate()}catch(x){}WK=null;if(!/load failed|network|fetch|cache|quota|indexeddb|worker/i.test(String(e&&e.message||e)))break}
     }
     throw lastErr;
   })();
-  engP.catch(e=>{lss('ec_loading',null);pill("IA indisponible ("+stage+") : "+(e&&e.message||e)+(lastProg?' — dernière étape : '+lastProg.slice(0,90):''));engP=null});
+  engP.catch(e=>{lss('ec_loading',null);if(/compatible GPU|requestAdapter|device/i.test(String(e&&e.message||e))){pill("La carte graphique ne répond plus : recharge la page (Ctrl + F5), et si ça continue, ferme puis rouvre complètement le navigateur. (touche ici)");engP=null;return}pill("IA indisponible ("+stage+") : "+(e&&e.message||e)+(lastProg?' — dernière étape : '+lastProg.slice(0,90):''));engP=null});
   return engP;
 }
 async function vision(){
@@ -135,15 +135,16 @@ function repairJSON(t){try{let s=String(t||'');const a=s.indexOf('{');if(a<0)ret
   const st2=[];ins=false;esc=false;for(const ch of cut){if(ins){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')ins=false;continue}if(ch==='"')ins=true;else if(ch==='{'||ch==='[')st2.push(ch==='{'?'}':']');else if(ch==='}'||ch===']')st2.pop()}
   if(ins)cut+='"';cut=cut.replace(/,\s*$/,'');const r=cut+st2.reverse().join('');return JSON.stringify(JSON.parse(r))}catch(e){return null}}
 function shorten(s,max){if(s.length<=max)return s;const a=Math.floor(max*.45),b=max-a;return s.slice(0,a)+'\n[…]\n'+s.slice(-b)}
-let busyN=0,idleT=null;
-function unloadSoon(ms){clearTimeout(idleT);idleT=setTimeout(async()=>{if(busyN||!eng||eng.fake)return;const e=eng;eng=null;engP=null;try{await e.unload()}catch(x){}pill('');},ms)}
+let busyN=0,idleT=null,WK=null;
+async function resetEngine(){const old=eng;eng=null;engP=null;try{if(old&&old.unload)await old.unload()}catch(x){}try{if(WK)WK.terminate()}catch(x){}WK=null}
+function unloadSoon(ms){clearTimeout(idleT);idleT=setTimeout(async()=>{if(busyN||!eng||eng.fake)return;await resetEngine();pill('');},ms)}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)unloadSoon(15000);else if(!busyN)unloadSoon(120000)});
 async function runLLM(msgs,json){
   busyN++;clearTimeout(idleT);
   try{try{return await runLLM2(msgs,json)}
     catch(err){const m=String(err&&err.message||err);
       if(!/disposed|grammar|std::string|device|lost|abort|webgpu|instance/i.test(m))throw err;
-      GRAMMAR=false;pill("L'IA redémarre…");const old=eng;eng=null;engP=null;try{if(old&&old.unload)await old.unload()}catch(x){}
+      GRAMMAR=false;pill("L'IA redémarre…");await resetEngine();
       return await runLLM2(msgs,json)}}
   finally{busyN--;unloadSoon(120000)}
 }
@@ -169,7 +170,7 @@ async function runLLM2(msgs,json){
       }
       lastErr2='JSON invalide : '+out.text.slice(0,160);return out}
     catch(err){if(/context|window|exceed|too long|prompt/i.test(String(err.message||err))){max=Math.floor(max*.7);pill("Histoire trop longue pour l'IA : je résume…");
-        const old=eng;eng=null;engP=null;try{if(old&&old.unload)await old.unload()}catch(x){}e=await startEngine();continue}throw err}
+        await resetEngine();e=await startEngine();continue}throw err}
   }
   throw new Error("L'histoire est trop longue pour l'IA du téléphone : passe la consommation sur « Très économe » dans Monde.");
 }
