@@ -78,7 +78,7 @@ const userApi=Object.freeze({async id(){return'local'}});
 
 /* ---------- IA sur l'appareil ---------- */
 let eng=null,engP=null,vis=null,visP=null,queue=Promise.resolve();
-const SYS="Tu es l'IA d'une appli d'histoires interactives en français. Respecte exactement les consignes et le format demandés. Quand on te demande du JSON, réponds uniquement avec un objet JSON valide, sans texte autour. Dans une histoire, ne répète jamais l'action de la joueuse : écris la SUITE (ce qui se passe ensuite, les réactions et les répliques des personnages), en restant fidèle aux personnages et à ce qui s'est déjà passé.";
+const SYS="Tu es l'IA d'une appli d'histoires interactives en français. Respecte exactement les consignes et le format demandés. Quand on te demande du JSON, réponds uniquement avec un objet JSON valide, sans texte autour. Dans une histoire, ne répète jamais l'action de la joueuse : écris la SUITE (ce qui se passe ensuite, les réactions et les répliques des personnages), en restant fidèle aux personnages et à ce qui s'est déjà passé. Tu ne fais JAMAIS parler, penser, décider ni agir la joueuse : elle seule écrit ses paroles et ses actes. Dans le récit, les personnages se parlent à voix haute, sans @pseudos (les @pseudos ne servent que sur le réseau social).";
 function pill(t){const p=$('pill');if(!t){p.hidden=true;return}p.textContent=t;p.hidden=false}
 function gpuOK(){return!!navigator.gpu}
 let lastProg='',stage='';
@@ -201,17 +201,27 @@ async function ollamaChat(msgs,json,imgs){
   if(json){try{JSON.parse(text)}catch(e){const f=repairJSON(text);if(f)text=f}}
   return{text,truncated:d.done_reason==='length'}
 }
+const norm=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim();
+function fixStory(text,prompt){
+  if(!/"(recit|intro)"/.test(text))return text;
+  let d;try{d=JSON.parse(text)}catch(e){return text}
+  const pm=prompt.match(/JOUEUSE : ([^.\n]+)\./);const pn=norm(pm?pm[1]:'albane').split(' ')[0];
+  const isMe=q=>{const v=norm(q);return!v?false:v===pn||v.startsWith(pn+' ')||v.split(/[\s._-]/)[0]===pn||['joueuse','me','moi','player','you','toi'].includes(v)};
+  const at=t=>String(t).replace(/^\s*@[\w.]+[\s,:]*/,'').replace(/@([A-Za-z0-9_]+)(?:[._][\w.]+)?/g,(m,a)=>a.length<=2?a.toUpperCase():a.charAt(0).toUpperCase()+a.slice(1));
+  for(const k of['recit','intro'])if(Array.isArray(d[k])){d[k]=d[k].filter(it=>it&&!isMe(it.qui)).map(it=>({...it,texte:at(it.texte)}));if(!d[k].length)d[k]=[{qui:'narrateur',texte:'…'}]}
+  return JSON.stringify(d)}
 function sampleFn(input,opts={}){
   const job=queue.then(async()=>{
     let msgs=typeof input==='string'?[{role:'user',content:input}]:Array.from(input||[]).map(m=>({role:m.role==='assistant'?'assistant':'user',content:String(m.content||'')}));
     if(OLL()){const all0=msgs.map(m=>m.content).join(' ');const imgs=[];for(const b of(opts.images||[]))imgs.push(await b64(b));
       let r;try{r=await ollamaChat([{role:'system',content:SYS},...msgs],/JSON/.test(all0),imgs)}catch(err){pill('Erreur IA : '+String(err&&err.message||err).slice(0,200)+' (touche ici)');throw err}
-      if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}return r}
+      r.text=fixStory(r.text,all0);if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}return r}
     if(opts.images&&opts.images.length){const caps=[];let i=0;for(const b of opts.images)caps.push('Image '+(++i)+' : '+await caption(b));
       const last=msgs[msgs.length-1];last.content+='\n\n(Les images jointes, décrites automatiquement en anglais — traduis et utilise ces descriptions comme si tu voyais les images : '+caps.join(' | ')+')'}
     const all=msgs.map(m=>m.content).join(' ');const json=/JSON/.test(all);
     let r;try{r=await runLLM([{role:'system',content:SYS},...msgs],json)}catch(err){pill('Erreur IA : '+String(err&&err.message||err).slice(0,200)+' (touche ici)');throw err}
     if(lastErr2){pill(lastErr2.slice(0,120)+'…');lastErr2=''}
+    r.text=fixStory(r.text,all);
     if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}
     return r});
   queue=job.catch(()=>{});return job;
