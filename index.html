@@ -186,10 +186,17 @@ async function runLLM2(msgs,json){
 const OLL=()=>lsg('ec_ollama')||'',OLLURL=()=>lsg('ec_ollama_url')||'http://localhost:11434';
 async function ollamaChat(msgs,json,imgs){
   pill('Ollama réfléchit…');
-  const m=msgs.map(x=>({role:x.role,content:x.content}));if(imgs&&imgs.length)m[m.length-1].images=imgs;
-  let r;try{r=await fetch(OLLURL()+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:OLL(),messages:m,stream:false,...(json?{format:'json'}:{}),options:{num_ctx:16384,temperature:.8}})})}
-  catch(e){pill('');throw new Error("Ollama ne répond pas. Vérifie qu'il est ouvert sur ce PC et que l'autorisation pour albanecheri.github.io est réglée.")}
-  pill('');if(!r.ok){const t=await r.text().catch(()=>'');throw new Error('Ollama : '+r.status+' '+t.slice(0,150))}
+  const other=msgs.slice(0,-1).reduce((a,x)=>a+x.content.length,0);let max=Math.max(6000,30000-other),r=null;
+  for(let k=0;k<4;k++){
+    const m=msgs.map((x,i)=>({role:x.role,content:i===msgs.length-1?compact(x.content,max):x.content}));if(imgs&&imgs.length)m[m.length-1].images=imgs;
+    try{r=await fetch(OLLURL()+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:OLL(),messages:m,stream:false,...(json?{format:'json'}:{}),options:{num_ctx:16384,temperature:.8}})})}
+    catch(e){pill('');throw new Error("Ollama ne répond pas. Vérifie qu'il est ouvert sur ce PC et que l'autorisation pour albanecheri.github.io est réglée.")}
+    if(r.ok)break;
+    const t=await r.text().catch(()=>'');
+    if(r.status===400&&/context|longer/i.test(t)&&k<3){max=Math.floor(max*.6);pill('Texte trop long pour Ollama : je raccourcis…');continue}
+    pill('');throw new Error('Ollama : '+r.status+' '+t.slice(0,150))
+  }
+  pill('');
   const d=await r.json();let text=(d.message&&d.message.content)||'';
   if(json){try{JSON.parse(text)}catch(e){const f=repairJSON(text);if(f)text=f}}
   return{text,truncated:d.done_reason==='length'}
