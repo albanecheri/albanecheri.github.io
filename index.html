@@ -25,7 +25,7 @@ input{font:inherit;font-size:22px;text-align:center;letter-spacing:.3em;padding:
 button,.file{font:inherit;font-weight:700;border:0;border-radius:999px;padding:12px 18px;min-height:48px;background:var(--ac);color:#fff;cursor:pointer;display:block;width:100%}
 button.gh{background:var(--card);color:var(--ink);border:1px solid var(--ln)}
 .err{color:var(--ac);font-size:14px;min-height:1.4em}
-#pill{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:4;background:var(--ink);color:var(--bg);font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;max-width:92vw;white-space:normal;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer}
+#pill{position:fixed;max-height:40vh;overflow:auto;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:4;background:var(--ink);color:var(--bg);font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;max-width:92vw;white-space:normal;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer}
 #dlg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:9;padding:20px}
 #dlg .box{background:var(--bg);border-radius:20px;padding:20px}
 </style>
@@ -124,7 +124,7 @@ async function caption(blob){
     const r=processor.post_process_generation(txt,task,image.size);pill('');return String(r[task]||'').trim()||'(image sans description)';
   }catch(e){pill('');return'(photo non analysée : '+(e.message||e)+')'}
 }
-let lastErr2='';
+let lastErr2='',GRAMMAR=true;
 function repairJSON(t){try{let s=String(t||'');const a=s.indexOf('{');if(a<0)return null;s=s.slice(a);
   const st=[];let ins=false,esc=false,lastSafe=0;
   for(let i=0;i<s.length;i++){const ch=s[i];if(ins){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')ins=false;continue}
@@ -150,7 +150,10 @@ async function runLLM2(msgs,json){
     const m=msgs.map((x,i)=>i===msgs.length-1?{...x,content:shorten(x.content,max)}:x);
     try{let mt=json?1800:1300,out=null;
       for(let t=0;t<2;t++){
-        const r=await e.chat.completions.create({messages:m,temperature:t?.6:.8,top_p:.95,max_tokens:mt,...(json?{response_format:{type:'json_object'}}:{})});
+        let r;const base={messages:m,temperature:t?.6:.8,top_p:.95,max_tokens:mt};
+        if(json&&GRAMMAR){try{r=await e.chat.completions.create({...base,response_format:{type:'json_object',schema:JSON.stringify({type:'object',additionalProperties:true})}})}
+          catch(ge){if(/grammar|schema|std::string/i.test(String(ge&&ge.message||ge))){GRAMMAR=false}else throw ge}}
+        if(!r)r=await e.chat.completions.create(base);
         const c=r.choices[0];out={text:c.message.content||'',truncated:c.finish_reason==='length'};
         if(!json)return out;
         try{JSON.parse(out.text);return out}catch(x){const fix=repairJSON(out.text);if(fix){out.text=fix;return out}}
@@ -234,7 +237,8 @@ async function launch(){
   while(!src){gate(el('p',{style:'margin:0;font-weight:700'},'Importe ta sauvegarde'),el('p',{className:'mu',style:'margin:0'},"Dans Échos sur Claude, ouvre Monde (le globe) > « Version gratuite » > « Tout exporter », enregistre le fichier, puis choisis-le ici."),el('button',{on:{click:async()=>{if(await importFile())launch()}}},'Choisir le fichier'));return}
   await loadBlobURLs();
   src=src.replace(/<script\b[^>]*\bsrc=[^>]*>\s*<\/script>/gi,'').replace(/<meta[^>]+Content-Security-Policy[^>]*>/gi,'')
-    .replace(":'/_blob/'+id;",":parent.__blobURL(id);");
+    .replace(":'/_blob/'+id;",":parent.__blobURL(id);")
+    .replace('function errText(e){','function errText(e){try{parent.__appErr(e)}catch(x){}');
   src=src.replace(/<head>/i,'<head><script>window.__FREE=true;window.claude=Object.freeze({use:n=>parent.__shim.use(n)});<\/script>');
   const f=$('app');f.srcdoc=src;f.hidden=false;$('gate').hidden=true;
   const crashed=lsg('ec_loading');
@@ -243,6 +247,7 @@ async function launch(){
     else pill("Le chargement de l'IA a fait planter la page. Touche ici pour réessayer.");
   }
 }
+window.__appErr=e=>{console.error(e);pill('Détail : '+String(e&&(e.message||e.code)||e).slice(0,220)+' (touche ici)')};
 window.__shell=Object.freeze({settings,backup,importFile:async()=>{if(await importFile())location.reload()},lock,status:()=>eng?'prête':engP?'en chargement':'arrêtée',reload:()=>{engP=null;startEngine()}});
 async function settings(){
   const st=eng?'prête':engP?'en chargement':'arrêtée';
