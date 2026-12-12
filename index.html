@@ -194,16 +194,15 @@ async function importFile(file){
   return true;
 }
 async function hash(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('echos:'+s));return Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('')}
-function gate(...kids){$('gbox').replaceChildren(el('div',{className:'logo'},'Échos'),...kids);$('gate').hidden=false}
-function pinScreen(title,sub){return new Promise(ok=>{const i=el('input',{type:'password',inputMode:'numeric',autocomplete:'off',placeholder:'••••',ariaLabel:'Code'});const er=el('div',{className:'err'});
+function gate(...kids){$('gbox').replaceChildren(el('div',{className:'logo'},'Échos'),...kids.filter(k=>k!=null));$('gate').hidden=false}
+function pinScreen(title,sub,extra,msg){return new Promise(ok=>{const i=el('input',{type:'password',inputMode:'numeric',autocomplete:'off',placeholder:'••••',ariaLabel:'Code'});const er=el('div',{className:'err'},msg||'');
   const go=()=>{const v=i.value.trim();if(v.length<4){er.textContent='Au moins 4 chiffres.';return}ok({v,er,i})};
   i.addEventListener('keydown',e=>{if(e.key==='Enter')go()});
-  gate(el('p',{style:'margin:0;font-weight:700'},title),sub?el('p',{className:'mu',style:'margin:0'},sub):null,i,er,el('button',{on:{click:go}},'Valider'),el('button',{className:'gh',on:{click:settings}},"Réglages de l'IA"));setTimeout(()=>i.focus(),50)})}
+  gate(el('p',{style:'margin:0;font-weight:700'},title),sub?el('p',{className:'mu',style:'margin:0'},sub):null,i,er,el('button',{on:{click:go}},'Valider'),extra?el('button',{className:'gh',on:{click:extra}},'Code oublié ?'):null,el('button',{className:'gh',on:{click:settings}},"Réglages de l'IA"));setTimeout(()=>i.focus(),50)})}
 async function unlock(){
   const h=await kvGet('meta','pin');
   if(!h){for(;;){const a=await pinScreen('Choisis ton code',"Il protégera l'appli sur ce téléphone. Retiens-le bien : sans lui, il faudra tout réimporter.");const b=await pinScreen('Confirme ton code');if(a.v===b.v){await kvSet('meta','pin',await hash(a.v));return}await ask('Les codes sont différents','Recommence.',[['OK',0]])}}
-  for(;;){const r=await pinScreen('Entre ton code',"Le code est propre à cet appareil : celui du téléphone et celui de l'ordinateur sont indépendants.");if(await hash(r.v)===h)return;r.er.textContent='Code incorrect.';
-    r.er.append(el('br'),el('button',{className:'gh',style:'margin-top:8px',on:{click:forgot}},'Code oublié ?'));await new Promise(z=>setTimeout(z,900))}
+  let msg='';for(;;){const r=await pinScreen('Entre ton code',"Le code est propre à cet appareil : celui du téléphone et celui de l'ordinateur sont indépendants.",forgot,msg);if(await hash(r.v)===h)return;msg='Code incorrect.';await new Promise(z=>setTimeout(z,600))}
 }
 async function forgot(){
   const v=await ask('Code oublié',"Je peux remettre l'appli à zéro sur CET appareil seulement : son code, ses histoires et ses photos seront effacés d'ici (rien ne change sur tes autres appareils). Tu pourras ensuite choisir un nouveau code et réimporter un fichier.",[['Tout effacer sur cet appareil','ok'],['Annuler',null,1]]);
