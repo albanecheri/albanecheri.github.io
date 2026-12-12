@@ -96,8 +96,8 @@ function startEngine(){
     for(const[cb,worker]of tries){
       try{stage='téléchargement ('+cb+(worker?'':', sans worker')+')';
         const appConfig={...webllm.prebuiltAppConfig,cacheBackend:cb,useIndexedDBCache:cb==='indexeddb'};
-        eng=worker?await webllm.CreateWebWorkerMLCEngine(WK=new Worker('worker.js',{type:'module'}),M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk)})
-                  :await webllm.CreateMLCEngine(M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk)});
+        eng=worker?await webllm.CreateWebWorkerMLCEngine(WK=new Worker('worker.js',{type:'module'}),M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk),prefill_chunk_size:512})
+                  :await webllm.CreateMLCEngine(M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk),prefill_chunk_size:512});
         lss('ec_loading',null);pill('IA prête');setTimeout(()=>pill(''),2500);return eng;
       }catch(e){lastErr=e;console.error(e);try{if(WK)WK.terminate()}catch(x){}WK=null;const em=String(e&&e.message||e);if(worker&&/GPU|adapter|device/i.test(em))lss('ec_noworker','1');if(!/load failed|network|fetch|cache|quota|indexeddb|worker|GPU|adapter|device/i.test(em))break}
     }
