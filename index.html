@@ -138,7 +138,13 @@ let busyN=0,idleT=null;
 function unloadSoon(ms){clearTimeout(idleT);idleT=setTimeout(async()=>{if(busyN||!eng||eng.fake)return;const e=eng;eng=null;engP=null;try{await e.unload()}catch(x){}pill('');},ms)}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)unloadSoon(15000);else if(!busyN)unloadSoon(120000)});
 async function runLLM(msgs,json){
-  busyN++;clearTimeout(idleT);try{return await runLLM2(msgs,json)}finally{busyN--;unloadSoon(120000)}
+  busyN++;clearTimeout(idleT);
+  try{try{return await runLLM2(msgs,json)}
+    catch(err){const m=String(err&&err.message||err);
+      if(!/disposed|grammar|std::string|device|lost|abort|webgpu|instance/i.test(m))throw err;
+      GRAMMAR=false;pill("L'IA redémarre…");const old=eng;eng=null;engP=null;try{if(old&&old.unload)await old.unload()}catch(x){}
+      return await runLLM2(msgs,json)}}
+  finally{busyN--;unloadSoon(120000)}
 }
 async function runLLM2(msgs,json){
   const e=await startEngine();
