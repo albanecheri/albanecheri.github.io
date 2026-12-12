@@ -124,6 +124,15 @@ async function caption(blob){
     const r=processor.post_process_generation(txt,task,image.size);pill('');return String(r[task]||'').trim()||'(image sans description)';
   }catch(e){pill('');return'(photo non analysée : '+(e.message||e)+')'}
 }
+let lastErr2='';
+function repairJSON(t){try{let s=String(t||'');const a=s.indexOf('{');if(a<0)return null;s=s.slice(a);
+  const st=[];let ins=false,esc=false,lastSafe=0;
+  for(let i=0;i<s.length;i++){const ch=s[i];if(ins){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')ins=false;continue}
+    if(ch==='"')ins=true;else if(ch==='{'||ch==='[')st.push(ch==='{'?'}':']');else if(ch==='}'||ch===']'){st.pop();if(!st.length){return JSON.stringify(JSON.parse(s.slice(0,i+1)))}}
+    else if(ch===',')lastSafe=i}
+  let cut=s.slice(0,lastSafe||s.length);
+  const st2=[];ins=false;esc=false;for(const ch of cut){if(ins){if(esc)esc=false;else if(ch==='\\')esc=true;else if(ch==='"')ins=false;continue}if(ch==='"')ins=true;else if(ch==='{'||ch==='[')st2.push(ch==='{'?'}':']');else if(ch==='}'||ch===']')st2.pop()}
+  if(ins)cut+='"';cut=cut.replace(/,\s*$/,'');const r=cut+st2.reverse().join('');return JSON.stringify(JSON.parse(r))}catch(e){return null}}
 function shorten(s,max){if(s.length<=max)return s;const a=Math.floor(max*.45),b=max-a;return s.slice(0,a)+'\n[…]\n'+s.slice(-b)}
 let busyN=0,idleT=null;
 function unloadSoon(ms){clearTimeout(idleT);idleT=setTimeout(async()=>{if(busyN||!eng||eng.fake)return;const e=eng;eng=null;engP=null;try{await e.unload()}catch(x){}pill('');},ms)}
@@ -139,8 +148,15 @@ async function runLLM2(msgs,json){
   let max=17000;
   for(let k=0;k<3;k++){
     const m=msgs.map((x,i)=>i===msgs.length-1?{...x,content:shorten(x.content,max)}:x);
-    try{const r=await e.chat.completions.create({messages:m,temperature:.8,top_p:.95,max_tokens:1300,...(json?{response_format:{type:'json_object'}}:{})});
-      const c=r.choices[0];return{text:c.message.content||'',truncated:c.finish_reason==='length'}}
+    try{let mt=json?1800:1300,out=null;
+      for(let t=0;t<2;t++){
+        const r=await e.chat.completions.create({messages:m,temperature:t?.6:.8,top_p:.95,max_tokens:mt,...(json?{response_format:{type:'json_object'}}:{})});
+        const c=r.choices[0];out={text:c.message.content||'',truncated:c.finish_reason==='length'};
+        if(!json)return out;
+        try{JSON.parse(out.text);return out}catch(x){const fix=repairJSON(out.text);if(fix){out.text=fix;return out}}
+        mt=2600;pill("Réponse incomplète, l'IA recommence…");
+      }
+      lastErr2='JSON invalide : '+out.text.slice(0,160);return out}
     catch(err){if(/context|window|exceed|too long|prompt/i.test(String(err.message||err))){max=Math.floor(max*.7);continue}throw err}
   }
   throw new Error("L'histoire est trop longue pour l'IA du téléphone : passe la consommation sur « Très économe » dans Monde.");
@@ -151,7 +167,8 @@ function sampleFn(input,opts={}){
     if(opts.images&&opts.images.length){const caps=[];let i=0;for(const b of opts.images)caps.push('Image '+(++i)+' : '+await caption(b));
       const last=msgs[msgs.length-1];last.content+='\n\n(Les images jointes, décrites automatiquement en anglais — traduis et utilise ces descriptions comme si tu voyais les images : '+caps.join(' | ')+')'}
     const all=msgs.map(m=>m.content).join(' ');const json=/JSON/.test(all);
-    const r=await runLLM([{role:'system',content:SYS},...msgs],json);
+    let r;try{r=await runLLM([{role:'system',content:SYS},...msgs],json)}catch(err){pill('Erreur IA : '+String(err&&err.message||err).slice(0,200)+' (touche ici)');throw err}
+    if(lastErr2){pill(lastErr2.slice(0,120)+'…');lastErr2=''}
     if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}
     return r});
   queue=job.catch(()=>{});return job;
