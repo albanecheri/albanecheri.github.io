@@ -183,9 +183,23 @@ async function runLLM2(msgs,json){
   }
   throw new Error("L'histoire est trop longue pour l'IA du téléphone : passe la consommation sur « Très économe » dans Monde.");
 }
+const OLL=()=>lsg('ec_ollama')||'',OLLURL=()=>lsg('ec_ollama_url')||'http://localhost:11434';
+async function ollamaChat(msgs,json,imgs){
+  pill('Ollama réfléchit…');
+  const m=msgs.map(x=>({role:x.role,content:x.content}));if(imgs&&imgs.length)m[m.length-1].images=imgs;
+  let r;try{r=await fetch(OLLURL()+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:OLL(),messages:m,stream:false,...(json?{format:'json'}:{}),options:{num_ctx:16384,temperature:.8}})})}
+  catch(e){pill('');throw new Error("Ollama ne répond pas. Vérifie qu'il est ouvert sur ce PC et que l'autorisation pour albanecheri.github.io est réglée.")}
+  pill('');if(!r.ok){const t=await r.text().catch(()=>'');throw new Error('Ollama : '+r.status+' '+t.slice(0,150))}
+  const d=await r.json();let text=(d.message&&d.message.content)||'';
+  if(json){try{JSON.parse(text)}catch(e){const f=repairJSON(text);if(f)text=f}}
+  return{text,truncated:d.done_reason==='length'}
+}
 function sampleFn(input,opts={}){
   const job=queue.then(async()=>{
     let msgs=typeof input==='string'?[{role:'user',content:input}]:Array.from(input||[]).map(m=>({role:m.role==='assistant'?'assistant':'user',content:String(m.content||'')}));
+    if(OLL()){const all0=msgs.map(m=>m.content).join(' ');const imgs=[];for(const b of(opts.images||[]))imgs.push(await b64(b));
+      let r;try{r=await ollamaChat([{role:'system',content:SYS},...msgs],/JSON/.test(all0),imgs)}catch(err){pill('Erreur IA : '+String(err&&err.message||err).slice(0,200)+' (touche ici)');throw err}
+      if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}return r}
     if(opts.images&&opts.images.length){const caps=[];let i=0;for(const b of opts.images)caps.push('Image '+(++i)+' : '+await caption(b));
       const last=msgs[msgs.length-1];last.content+='\n\n(Les images jointes, décrites automatiquement en anglais — traduis et utilise ces descriptions comme si tu voyais les images : '+caps.join(' | ')+')'}
     const all=msgs.map(m=>m.content).join(' ');const json=/JSON/.test(all);
@@ -270,10 +284,15 @@ async function launch(){
 window.__appErr=e=>{console.error(e);pill('Détail : '+String(e&&(e.message||e.code)||e).slice(0,220)+' (touche ici)')};
 window.__shell=Object.freeze({settings,backup,importFile:async()=>{if(await importFile())location.reload()},lock,status:()=>eng?'prête':engP?'en chargement':'arrêtée',reload:()=>{engP=null;startEngine()}});
 async function settings(){
+  if(OLL()){const v=await ask("Réglages de l'IA","IA utilisée : Ollama sur ce PC, modèle « "+OLL()+" ».",[...['gemma3:4b','gemma3:12b'].filter(x=>x!==OLL()).map(x=>['Passer au modèle '+x,'o:'+x]),["Tester Ollama",'test'],["Arrêter Ollama (revenir à l'IA du navigateur)",'off'],['Fermer',null,1]]);
+    if(v==='off'){lss('ec_ollama',null);location.reload()}else if(v==='test')testOllama();else if(v&&v.startsWith('o:')){lss('ec_ollama',v.slice(2));testOllama()}return}
   const st=eng?'prête':engP?'en chargement':'arrêtée';
-  const v=await ask("Réglages de l'IA","IA choisie : "+MODELS[curModel()].nom+". État : "+st+".",[...Object.entries(MODELS).filter(([k])=>k!==curModel()).map(([k,m])=>['Passer à : '+m.nom,k]),...(eng||engP?[]:[["Charger l'IA maintenant",'go']]),['Fermer',null,1]]);
-  if(v==='go')startEngine();else if(v&&MODELS[v]){lss('ec_model',v);location.reload()}
+  const v=await ask("Réglages de l'IA","IA choisie : "+MODELS[curModel()].nom+". État : "+st+".",[...Object.entries(MODELS).filter(([k])=>k!==curModel()).map(([k,m])=>['Passer à : '+m.nom,k]),...(eng||engP?[]:[["Charger l'IA maintenant",'go']]),...(IOS?[]:[['Utiliser Ollama sur ce PC (gemma3:4b)','o:gemma3:4b'],['Utiliser Ollama sur ce PC (gemma3:12b)','o:gemma3:12b']]),['Fermer',null,1]]);
+  if(v==='go')startEngine();else if(v&&v.startsWith('o:')){lss('ec_ollama',v.slice(2));await resetEngine();testOllama()}else if(v&&MODELS[v]){lss('ec_model',v);location.reload()}
 }
+async function testOllama(){pill('Test d\'Ollama…');try{const r=await fetch(OLLURL()+'/api/tags');const d=await r.json();const names=(d.models||[]).map(m=>m.name);
+  if(!names.some(n=>n===OLL()||n.startsWith(OLL()+':')||n.split(':')[0]===OLL())){await ask('Modèle manquant',"Ollama répond, mais le modèle « "+OLL()+" » n'est pas installé. Dans le terminal, tape : ollama pull "+OLL(),[['OK',0]]);pill('');return}
+  pill('Ollama prêt ('+OLL()+')');setTimeout(()=>pill(''),3000)}catch(e){pill('');await ask('Ollama injoignable',"Je n'arrive pas à joindre Ollama sur ce PC. Vérifie qu'il est lancé et que la variable OLLAMA_ORIGINS contient https://albanecheri.github.io (puis relance Ollama).",[['OK',0]])}}
 $('pill').addEventListener('click',settings);
 (async()=>{
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
