@@ -92,14 +92,14 @@ function startEngine(){
     pill("Préparation de l'IA…");
     const prog=r=>{lastProg=r.text||'';const p=Math.round((r.progress||0)*100);pill(p>=100?"IA prête":"IA : "+p+" % — "+(/cache/i.test(r.text||'')?'lecture':'téléchargement (1re fois, en Wi-Fi)'))};
     const mk=curModel(),M=MODELS[mk];lss('ec_loading',mk);
-    const tries=[['cache',true],['indexeddb',true],['indexeddb',false]];let lastErr=null;
+    const tries=lsg('ec_noworker')?[['cache',false],['indexeddb',false]]:[['cache',true],['cache',false],['indexeddb',false]];let lastErr=null;
     for(const[cb,worker]of tries){
       try{stage='téléchargement ('+cb+(worker?'':', sans worker')+')';
         const appConfig={...webllm.prebuiltAppConfig,cacheBackend:cb,useIndexedDBCache:cb==='indexeddb'};
         eng=worker?await webllm.CreateWebWorkerMLCEngine(WK=new Worker('worker.js',{type:'module'}),M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk)})
                   :await webllm.CreateMLCEngine(M.id,{appConfig,initProgressCallback:prog},{context_window_size:ctxOf(mk)});
         lss('ec_loading',null);pill('IA prête');setTimeout(()=>pill(''),2500);return eng;
-      }catch(e){lastErr=e;console.error(e);try{if(WK)WK.terminate()}catch(x){}WK=null;if(!/load failed|network|fetch|cache|quota|indexeddb|worker/i.test(String(e&&e.message||e)))break}
+      }catch(e){lastErr=e;console.error(e);try{if(WK)WK.terminate()}catch(x){}WK=null;const em=String(e&&e.message||e);if(worker&&/GPU|adapter|device/i.test(em))lss('ec_noworker','1');if(!/load failed|network|fetch|cache|quota|indexeddb|worker|GPU|adapter|device/i.test(em))break}
     }
     throw lastErr;
   })();
