@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Échos">
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Échos</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1013);--ink:light-dark(#141519,#f2f2f4);--mu:light-dark(#6b6f78,#9aa0aa);--ln:light-dark(#ececef,#24262c);--card:light-dark(#f5f4f2,#18191e);--ac:#ff4f5e;--ac2:#ffb03a}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,sans-serif}
+#app{position:fixed;inset:0;width:100%;height:100%;border:0;display:block}
+#gate{position:fixed;inset:0;display:grid;place-items:center;padding:24px calc(20px + env(safe-area-inset-right)) 24px calc(20px + env(safe-area-inset-left));background:var(--bg);z-index:5}
+#gate[hidden],#pill[hidden],#dlg[hidden]{display:none}
+.box{width:100%;max-width:380px;display:grid;gap:14px;text-align:center}
+.logo{font-size:44px;font-weight:800;letter-spacing:-.02em;background:linear-gradient(90deg,var(--ac),var(--ac2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.mu{color:var(--mu);font-size:14px}
+input{font:inherit;font-size:22px;text-align:center;letter-spacing:.3em;padding:12px;border-radius:14px;border:1px solid var(--ln);background:var(--card);color:var(--ink);width:100%}
+button,.file{font:inherit;font-weight:700;border:0;border-radius:999px;padding:12px 18px;min-height:48px;background:var(--ac);color:#fff;cursor:pointer;display:block;width:100%}
+button.gh{background:var(--card);color:var(--ink);border:1px solid var(--ln)}
+.err{color:var(--ac);font-size:14px;min-height:1.4em}
+#pill{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:4;background:var(--ink);color:var(--bg);font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;max-width:92vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer}
+#dlg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:9;padding:20px}
+#dlg .box{background:var(--bg);border-radius:20px;padding:20px}
+</style>
+</head>
+<body>
+<div id="gate"><div class="box" id="gbox"><div class="logo">Échos</div><p class="mu">Chargement…</p></div></div>
+<iframe id="app" title="Échos" hidden></iframe>
+<div id="pill" hidden></div>
+<div id="dlg" hidden><div class="box" id="dbox"></div></div>
+<script>
+{
+const FAKE=/[?&]fake=1/.test(location.search);
+const MODEL='Qwen2.5-3B-Instruct-q4f16_1-MLC';
+const WEBLLM='https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm';
+const TJS='https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
+const VISION='onnx-community/Florence-2-base-ft';
+const BASE='data/users/local/lists';
+const $=id=>document.getElementById(id);
+const el=(t,p={},...k)=>{const e=document.createElement(t);for(const x in p){if(x==='on')for(const v in p.on)e.addEventListener(v,p.on[v]);else if(x in e)e[x]=p[x];else e.setAttribute(x,p[x])}e.append(...k.filter(v=>v!=null));return e};
+
+/* ---------- stockage (IndexedDB, uniquement sur cet appareil) ---------- */
+let IDB=null;
+function idb(){return IDB||(IDB=new Promise((ok,ko)=>{const r=indexedDB.open('echos-local',1);r.onupgradeneeded=()=>{const d=r.result;for(const s of['docs','blobs','meta'])if(!d.objectStoreNames.contains(s))d.createObjectStore(s)};r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)}))}
+async function tx(store,mode,fn){const d=await idb();return new Promise((ok,ko)=>{const t=d.transaction(store,mode);const s=t.objectStore(store);let res;Promise.resolve(fn(s)).then(v=>res=v);t.oncomplete=()=>ok(res);t.onerror=()=>ko(t.error);t.onabort=()=>ko(t.error)})}
+const req=r=>new Promise((ok,ko)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
+const kvGet=(s,k)=>tx(s,'readonly',st=>req(st.get(k)));
+const kvSet=(s,k,v)=>tx(s,'readwrite',st=>{st.put(v,k)});
+const kvDel=(s,k)=>tx(s,'readwrite',st=>{st.delete(k)});
+const kvKeys=(s,range)=>tx(s,'readonly',st=>req(st.getAllKeys(range)));
+const clone=v=>v==null?v:JSON.parse(JSON.stringify(v));
+
+const dbApi=Object.freeze({
+  collection(path){return{async get(){const p=path+'/';const keys=await kvKeys('docs',IDBKeyRange.bound(p,p+'￿'));const docs=[];
+    for(const k of keys){const id=k.slice(p.length);if(id.includes('/'))continue;const v=await kvGet('docs',k);docs.push({id,exists:true,data:()=>clone(v)})}
+    return{docs,size:docs.length,empty:!docs.length}}}},
+  doc(path){return{id:path.split('/').pop(),async get(){const v=await kvGet('docs',path);return{exists:v!==undefined,id:path.split('/').pop(),data:()=>clone(v)}},
+    async set(data){await kvSet('docs',path,clone(data))},async delete(){await kvDel('docs',path)}}}
+});
+const blobURLs={};
+async function loadBlobURLs(){for(const k of await kvKeys('blobs')){if(!blobURLs[k]){const b=await kvGet('blobs',k);if(b)blobURLs[k]=URL.createObjectURL(b)}}}
+window.__blobURL=id=>blobURLs[id]||'';
+const hex=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),b=>b.toString(16).padStart(2,'0')).join('');
+const assetsApi=Object.freeze({async upload(blob){const id=hex(16);await kvSet('blobs',id,blob);blobURLs[id]=URL.createObjectURL(blob);return{id,url:blobURLs[id]}}});
+const userApi=Object.freeze({async id(){return'local'}});
+
+/* ---------- IA sur l'appareil ---------- */
+let eng=null,engP=null,vis=null,visP=null,queue=Promise.resolve();
+const SYS="Tu es l'IA d'une appli d'histoires interactives en français. Respecte exactement les consignes et le format demandés. Quand on te demande du JSON, réponds uniquement avec un objet JSON valide, sans texte autour.";
+function pill(t){const p=$('pill');if(!t){p.hidden=true;return}p.textContent=t;p.hidden=false}
+function gpuOK(){return!!navigator.gpu}
+function startEngine(){
+  if(engP)return engP;
+  if(FAKE){engP=Promise.resolve(eng={fake:true});return engP}
+  engP=(async()=>{
+    if(!gpuOK())throw new Error("Cet appareil ne permet pas de faire tourner l'IA (WebGPU absent).");
+    const ad=await navigator.gpu.requestAdapter();if(!ad||!ad.features.has('shader-f16'))throw new Error("La carte graphique ne gère pas le format de l'IA (shader-f16).");
+    const webllm=await import(WEBLLM);
+    pill("Préparation de l'IA…");
+    eng=await webllm.CreateWebWorkerMLCEngine(new Worker('worker.js',{type:'module'}),MODEL,{initProgressCallback:r=>{const p=Math.round((r.progress||0)*100);pill(p>=100?"IA prête":"IA : "+p+" % — "+(/cache/i.test(r.text||'')?'lecture':'téléchargement (1re fois, en Wi-Fi)'))}},{context_window_size:8192});
+    pill('IA prête');setTimeout(()=>pill(''),2500);return eng;
+  })();
+  engP.catch(e=>{pill("IA indisponible : "+(e.message||e));engP=null});
+  return engP;
+}
+async function vision(){
+  if(visP)return visP;
+  visP=(async()=>{const T=await import(TJS);
+    const dev=gpuOK()?'webgpu':'wasm';
+    const model=await T.Florence2ForConditionalGeneration.from_pretrained(VISION,{dtype:{embed_tokens:'fp16',vision_encoder:'fp16',encoder_model:'q4',decoder_model_merged:'q4'},device:dev});
+    const processor=await T.AutoProcessor.from_pretrained(VISION);const tokenizer=await T.AutoTokenizer.from_pretrained(VISION);
+    return{T,model,processor,tokenizer}})();
+  visP.catch(()=>{visP=null});return visP;
+}
+async function caption(blob){
+  if(FAKE)return'a young woman with long brown hair in a yellow dress on a beach at sunset';
+  try{pill('Analyse de la photo…');const{T,model,processor,tokenizer}=await vision();
+    const image=await T.RawImage.fromBlob(blob);const task='<MORE_DETAILED_CAPTION>';
+    const ti=tokenizer(processor.construct_prompts(task));const vi=await processor(image);
+    const ids=await model.generate({...ti,...vi,max_new_tokens:140});
+    const txt=tokenizer.batch_decode(ids,{skip_special_tokens:false})[0];
+    const r=processor.post_process_generation(txt,task,image.size);pill('');return String(r[task]||'').trim()||'(image sans description)';
+  }catch(e){pill('');return'(photo non analysée : '+(e.message||e)+')'}
+}
+function shorten(s,max){if(s.length<=max)return s;const a=Math.floor(max*.45),b=max-a;return s.slice(0,a)+'\n[…]\n'+s.slice(-b)}
+async function runLLM(msgs,json){
+  const e=await startEngine();
+  if(e.fake){await new Promise(r=>setTimeout(r,300));const u=msgs[msgs.length-1].content;
+    if(/ACTION DE LA JOUEUSE/.test(u))return{text:JSON.stringify({recit:[{qui:'narrateur',texte:"(IA d'essai) La musique résonne sur le Boneyard."}],minutes:5,reseau:{},suggestions:['Danser']}),truncated:false};
+    return{text:json?'{}':"Photo : une jeune femme sur la plage au coucher du soleil.",truncated:false}}
+  let max=17000;
+  for(let k=0;k<3;k++){
+    const m=msgs.map((x,i)=>i===msgs.length-1?{...x,content:shorten(x.content,max)}:x);
+    try{const r=await e.chat.completions.create({messages:m,temperature:.8,top_p:.95,max_tokens:1300,...(json?{response_format:{type:'json_object'}}:{})});
+      const c=r.choices[0];return{text:c.message.content||'',truncated:c.finish_reason==='length'}}
+    catch(err){if(/context|window|exceed|too long|prompt/i.test(String(err.message||err))){max=Math.floor(max*.7);continue}throw err}
+  }
+  throw new Error("L'histoire est trop longue pour l'IA du téléphone : passe la consommation sur « Très économe » dans Monde.");
+}
+function sampleFn(input,opts={}){
+  const job=queue.then(async()=>{
+    let msgs=typeof input==='string'?[{role:'user',content:input}]:Array.from(input||[]).map(m=>({role:m.role==='assistant'?'assistant':'user',content:String(m.content||'')}));
+    if(opts.images&&opts.images.length){const caps=[];let i=0;for(const b of opts.images)caps.push('Image '+(++i)+' : '+await caption(b));
+      const last=msgs[msgs.length-1];last.content+='\n\n(Les images jointes, décrites automatiquement en anglais — traduis et utilise ces descriptions comme si tu voyais les images : '+caps.join(' | ')+')'}
+    const all=msgs.map(m=>m.content).join(' ');const json=/JSON/.test(all);
+    const r=await runLLM([{role:'system',content:SYS},...msgs],json);
+    if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}
+    return r});
+  queue=job.catch(()=>{});return job;
+}
+sampleFn.limits=async()=>({images:true});
+sampleFn.json=async(i,o)=>JSON.parse((await sampleFn(i,o)).text);
+const sampleApi=Object.freeze(sampleFn);
+window.__shim=Object.freeze({use:async n=>({db:dbApi,user:userApi,assets:assetsApi,sample:sampleApi})[n]||null});
+
+/* ---------- sauvegarde, import, verrou ---------- */
+const b64=b=>new Promise((ok,ko)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]||'');r.onerror=ko;r.readAsDataURL(b)});
+const unb64=(s,t)=>{const bin=atob(s);const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return new Blob([u],{type:t||'application/octet-stream'})};
+async function backup(){
+  pill('Préparation de la sauvegarde…');
+  const p=BASE+'/';const docs=[];for(const k of await kvKeys('docs',IDBKeyRange.bound(p,p+'￿'))){const rest=k.slice(p.length);const i=rest.lastIndexOf('/');docs.push({c:rest.slice(0,i),id:rest.slice(i+1),d:await kvGet('docs',k)})}
+  const blobs={};for(const k of await kvKeys('blobs')){const b=await kvGet('blobs',k);if(b)blobs[k]={t:b.type,d:await b64(b)}}
+  const ls={};for(const k of['ec_last','ec_eco']){const v=localStorage.getItem(k);if(v!=null)ls[k]=v}
+  const blob=new Blob([JSON.stringify({echos:1,date:Date.now(),app:await kvGet('meta','app'),docs,blobs,ls})],{type:'application/json'});
+  const a=el('a',{href:URL.createObjectURL(blob),download:'echos-sauvegarde-'+new Date().toLocaleDateString('fr-FR').replace(/\//g,'-')+'.json'});document.body.append(a);a.click();a.remove();
+  pill('Sauvegarde créée');setTimeout(()=>pill(''),2500);
+}
+function ask(title,text,btns){return new Promise(ok=>{const b=$('dbox');b.replaceChildren(el('h2',{style:'margin:0'},title),el('p',{className:'mu'},text),...btns.map(([l,v,gh])=>el('button',{className:gh?'gh':'',on:{click:()=>{$('dlg').hidden=true;ok(v)}}},l)));$('dlg').hidden=false})}
+function pickFile(){return new Promise(ok=>{const i=el('input',{type:'file',accept:'.json,application/json'});i.style.display='none';document.body.append(i);i.onchange=()=>{ok(i.files[0]||null);i.remove()};i.click()})}
+async function importFile(file){
+  file=file||await pickFile();if(!file)return false;
+  let d;try{d=JSON.parse(await file.text())}catch(e){await ask('Fichier illisible',"Ce fichier n'est pas une sauvegarde d'Échos.",[['OK',0]]);return false}
+  if(!d||d.echos!==1||typeof d.app!=='string'){await ask('Fichier non reconnu',"Ce fichier ne vient pas d'Échos.",[['OK',0]]);return false}
+  const docs=Array.isArray(d.docs)?d.docs:[];let mode='all';
+  const p=BASE+'/';const has=(await kvKeys('docs',IDBKeyRange.bound(p,p+'￿'))).length>0;
+  if(docs.length&&has)mode=await ask('Ce fichier contient des histoires',"Tu as déjà des histoires sur ce téléphone. Que faire ?",[["Garder mes histoires, mettre à jour l'appli seulement",'app'],['Remplacer par celles du fichier','all'],['Annuler',null,1]]);
+  if(!mode)return false;
+  if(mode==='all'&&docs.length){
+    await tx('docs','readwrite',st=>{st.clear()});
+    for(const x of docs)if(x&&x.c&&x.id)await kvSet('docs',`${BASE}/${x.c}/${x.id}`,x.d);
+    for(const[id,v]of Object.entries(d.blobs||{}))if(v&&v.d)await kvSet('blobs',id,unb64(v.d,v.t));
+    if(d.ls&&d.ls.ec_last)localStorage.setItem('ec_last',d.ls.ec_last);
+    if(!localStorage.getItem('ec_eco'))localStorage.setItem('ec_eco',JSON.stringify('max'));
+  }
+  await kvSet('meta','app',d.app);await kvSet('meta','appDate',d.date||Date.now());
+  return true;
+}
+async function hash(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('echos:'+s));return Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('')}
+function gate(...kids){$('gbox').replaceChildren(el('div',{className:'logo'},'Échos'),...kids);$('gate').hidden=false}
+function pinScreen(title,sub){return new Promise(ok=>{const i=el('input',{type:'password',inputMode:'numeric',autocomplete:'off',placeholder:'••••',ariaLabel:'Code'});const er=el('div',{className:'err'});
+  const go=()=>{const v=i.value.trim();if(v.length<4){er.textContent='Au moins 4 chiffres.';return}ok({v,er,i})};
+  i.addEventListener('keydown',e=>{if(e.key==='Enter')go()});
+  gate(el('p',{style:'margin:0;font-weight:700'},title),sub?el('p',{className:'mu',style:'margin:0'},sub):null,i,er,el('button',{on:{click:go}},'Valider'));setTimeout(()=>i.focus(),50)})}
+async function unlock(){
+  const h=await kvGet('meta','pin');
+  if(!h){for(;;){const a=await pinScreen('Choisis ton code',"Il protégera l'appli sur ce téléphone. Retiens-le bien : sans lui, il faudra tout réimporter.");const b=await pinScreen('Confirme ton code');if(a.v===b.v){await kvSet('meta','pin',await hash(a.v));return}await ask('Les codes sont différents','Recommence.',[['OK',0]])}}
+  for(;;){const r=await pinScreen('Entre ton code');if(await hash(r.v)===h)return;r.er.textContent='Code incorrect.';await new Promise(z=>setTimeout(z,900))}
+}
+async function lock(){$('app').hidden=true;$('app').removeAttribute('srcdoc');await unlock();await launch()}
+async function launch(){
+  let src=await kvGet('meta','app');
+  while(!src){gate(el('p',{style:'margin:0;font-weight:700'},'Importe ta sauvegarde'),el('p',{className:'mu',style:'margin:0'},"Dans Échos sur Claude, ouvre Monde (le globe) > « Version gratuite » > « Tout exporter », enregistre le fichier, puis choisis-le ici."),el('button',{on:{click:async()=>{if(await importFile())launch()}}},'Choisir le fichier'));return}
+  await loadBlobURLs();
+  src=src.replace(/<script\b[^>]*\bsrc=[^>]*>\s*<\/script>/gi,'').replace(/<meta[^>]+Content-Security-Policy[^>]*>/gi,'')
+    .replace(":'/_blob/'+id;",":parent.__blobURL(id);");
+  src=src.replace(/<head>/i,'<head><script>window.__FREE=true;window.claude=Object.freeze({use:n=>parent.__shim.use(n)});<\/script>');
+  const f=$('app');f.srcdoc=src;f.hidden=false;$('gate').hidden=true;
+  startEngine();
+}
+window.__shell=Object.freeze({backup,importFile:async()=>{if(await importFile())location.reload()},lock,status:()=>eng?'prête':engP?'en chargement':'arrêtée',reload:()=>{engP=null;startEngine()}});
+$('pill').addEventListener('click',()=>{if(!engP&&!eng)startEngine()});
+(async()=>{
+  try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
+  try{const c=document.createElement('canvas');c.width=c.height=180;const g=c.getContext('2d');const gr=g.createLinearGradient(0,0,180,180);gr.addColorStop(0,'#ff4f5e');gr.addColorStop(1,'#ffb03a');g.fillStyle=gr;g.fillRect(0,0,180,180);g.fillStyle='#fff';g.font='800 112px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText('É',90,98);
+    document.head.append(el('link',{rel:'apple-touch-icon',href:c.toDataURL('image/png')}))}catch(e){}
+  try{await idb()}catch(e){gate(el('p',{},"Ce navigateur bloque le stockage (navigation privée ?). Ouvre Échos dans Safari normal."));return}
+  await unlock();await launch();
+})();
+}
+</script>
+</body>
+</html>
