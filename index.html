@@ -255,10 +255,43 @@ ${regen}
 Réponds UNIQUEMENT avec ce JSON :
 {"recit":[{"qui":"narrateur ou id","texte":"..."}],"minutes":5,${hasTrame?'"trame_etape":null,"trame_note":null,':''}"memoire":[],"suggestions":["3 idées courtes d'actions pour ${pn}"]}`;
   return prompt}
+const GKEY=()=>lsg('ec_gemini_key')||'',GMODEL=()=>lsg('ec_gemini_model')||'gemini-3.5-flash-lite',PHOTOS=()=>lsg('ec_photos')||'local';
+const GSAFE=['HARM_CATEGORY_HARASSMENT','HARM_CATEGORY_HATE_SPEECH','HARM_CATEGORY_SEXUALLY_EXPLICIT','HARM_CATEGORY_DANGEROUS_CONTENT'].map(c=>({category:c,threshold:'BLOCK_ONLY_HIGH'}));
+async function geminiChat(msgs,json,imgs){
+  const sys=msgs.filter(m=>m.role==='system').map(m=>m.content).join('\n\n');
+  const contents=msgs.filter(m=>m.role!=='system').map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]}));
+  if(imgs&&imgs.length)for(const im of imgs)contents[contents.length-1].parts.push({inline_data:{mime_type:im.t||'image/jpeg',data:im.d}});
+  const body={...(sys?{systemInstruction:{parts:[{text:sys}]}}:{}),contents,safetySettings:GSAFE,generationConfig:{temperature:.9,maxOutputTokens:8192,...(json?{responseMimeType:'application/json'}:{})}};
+  for(let k=0;k<3;k++){
+    pill('Gemini écrit…');let r;
+    try{r=await fetch((lsg('ec_gemini_base')||'https://generativelanguage.googleapis.com')+'/v1beta/models/'+encodeURIComponent(GMODEL())+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':GKEY()},body:JSON.stringify(body)})}
+    catch(e){pill('');throw new Error("Gemini injoignable : vérifie ta connexion internet.")}
+    if(r.status===429){const t=await r.text().catch(()=>'');if(/per.?day|PerDay|RequestsPerDay/i.test(t)){pill('');throw new Error("Quota gratuit de Gemini épuisé pour aujourd'hui (il revient vers 9 h du matin). En attendant, l'IA de l'appareil peut prendre le relais dans les Réglages de l'IA.")}
+      pill('Gemini est très sollicité, nouvelle tentative dans 15 s…');await new Promise(z=>setTimeout(z,15000));continue}
+    if(r.status===404&&k===0&&GMODEL()!=='gemini-3.1-flash-lite'){lss('ec_gemini_model','gemini-3.1-flash-lite');continue}
+    if(r.status===400||r.status===403){const t=await r.text().catch(()=>'');pill('');throw new Error(/API key|API_KEY|permission/i.test(t)?"Clé Gemini refusée : vérifie-la dans les Réglages de l'IA.":'Gemini : '+r.status+' '+t.slice(0,160))}
+    if(!r.ok){const t=await r.text().catch(()=>'');pill('');throw new Error('Gemini : '+r.status+' '+t.slice(0,160))}
+    const d=await r.json();pill('');
+    const c=d.candidates&&d.candidates[0];
+    if(!c||!c.content){const why=(d.promptFeedback&&d.promptFeedback.blockReason)||(c&&c.finishReason)||'?';throw new Error("Gemini a refusé de répondre ("+why+"). Reformule un peu ou fais Refaire.")}
+    let text=(c.content.parts||[]).map(p=>p.text||'').join('');
+    if(json){try{JSON.parse(text)}catch(e){const f=repairJSON(text);if(f)text=f}}
+    return{text,truncated:c.finishReason==='MAX_TOKENS'}
+  }
+  throw new Error("Gemini ne répond pas pour l'instant (trop de demandes). Réessaie dans une minute.");
+}
+async function captionLocal(blob){
+  if(OLL()){try{pill('Analyse de la photo…');const r=await fetch(OLLURL()+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:OLL(),stream:false,messages:[{role:'user',content:"Décris précisément cette photo en français, en 2 ou 3 phrases : personnes (apparence, tenue, expression), lieu, ambiance, lumière. Ne devine pas d'identité.",images:[await b64(blob)]}]})});pill('');if(r.ok){const d=await r.json();const t=(d.message&&d.message.content||'').trim();if(t)return t}}catch(e){pill('')}}
+  return caption(blob)}
 function sampleFn(input,opts={}){
   const job=queue.then(async()=>{
     let msgs=typeof input==='string'?[{role:'user',content:input}]:Array.from(input||[]).map(m=>({role:m.role==='assistant'?'assistant':'user',content:String(m.content||'')}));
-    if(msgs.length===1&&lsg('ec_simple')!=='0'){const sp=simplifyStory(msgs[0].content);if(sp)msgs[0].content=sp}
+    if(msgs.length===1&&!GKEY()&&lsg('ec_simple')!=='0'){const sp=simplifyStory(msgs[0].content);if(sp)msgs[0].content=sp}
+    if(GKEY()){const allg=msgs.map(m=>m.content).join(' ');let imgs=[];
+      if(opts.images&&opts.images.length){if(PHOTOS()==='gemini'){for(const b of opts.images)imgs.push({t:b.type,d:await b64(b)})}
+        else{const caps=[];let i=0;for(const b of opts.images)caps.push('Image '+(++i)+' : '+await captionLocal(b));msgs[msgs.length-1].content+='\n\n(Les images jointes, décrites automatiquement — utilise ces descriptions comme si tu voyais les images : '+caps.join(' | ')+')'}}
+      let r;try{r=await geminiChat([{role:'system',content:SYS},...msgs],/JSON/.test(allg),imgs)}catch(err){pill('Erreur IA : '+String(err&&err.message||err).slice(0,220)+' (touche ici)');throw err}
+      r.text=fixStory(r.text,allg);if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}return r}
     if(OLL()){const all0=msgs.map(m=>m.content).join(' ');const imgs=[];for(const b of(opts.images||[]))imgs.push(await b64(b));
       let r;try{r=await ollamaChat([{role:'system',content:SYS},...msgs],/JSON/.test(all0),imgs)}catch(err){pill('Erreur IA : '+String(err&&err.message||err).slice(0,200)+' (touche ici)');throw err}
       r.text=fixStory(r.text,all0);if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}return r}
@@ -290,6 +323,14 @@ async function backup(){
   pill('Sauvegarde créée');setTimeout(()=>pill(''),2500);
 }
 function ask(title,text,btns){return new Promise(ok=>{const b=$('dbox');b.replaceChildren(el('h2',{style:'margin:0'},title),el('p',{className:'mu'},text),...btns.map(([l,v,gh])=>el('button',{className:gh?'gh':'',on:{click:()=>{$('dlg').hidden=true;ok(v)}}},l)));$('dlg').hidden=false})}
+function askInput(title,text,ph,val){return new Promise(ok=>{const b=$('dbox');const i=el('input',{type:'text',placeholder:ph||'',value:val||'',autocomplete:'off',style:'font-size:15px;letter-spacing:0;text-align:left'});
+  b.replaceChildren(el('h2',{style:'margin:0'},title),el('p',{className:'mu'},text),i,el('button',{on:{click:()=>{$('dlg').hidden=true;ok(i.value.trim())}}},'Valider'),el('button',{className:'gh',on:{click:()=>{$('dlg').hidden=true;ok(null)}}},'Annuler'));$('dlg').hidden=false;setTimeout(()=>i.focus(),50)})}
+async function geminiSetup(){
+  const k=await askInput('Clé Gemini',"Va sur aistudio.google.com, connecte-toi avec ton compte Google, clique sur « Get API key » puis « Create API key », copie la clé et colle-la ici. Elle reste uniquement sur cet appareil.",'AIza…',GKEY());
+  if(k==null)return;if(!k){lss('ec_gemini_key',null);pill('Gemini désactivé');return}
+  lss('ec_gemini_key',k);lss('ec_gemini_model',null);pill('Test de Gemini…');
+  try{const r=await geminiChat([{role:'user',content:'Réponds juste : ok'}],false,[]);pill(r.text?'Gemini prêt ✓':'');setTimeout(()=>pill(''),3000)}catch(e){pill('');await ask('Gemini ne marche pas',String(e.message||e),[['OK',0]])}
+}
 function pickFile(){return new Promise(ok=>{const i=el('input',{type:'file',accept:'.json,application/json'});i.style.display='none';document.body.append(i);i.onchange=()=>{ok(i.files[0]||null);i.remove()};i.click()})}
 async function importFile(file){
   file=file||await pickFile();if(!file)return false;
@@ -347,6 +388,12 @@ async function launch(){
 window.__appErr=e=>{console.error(e);pill('Détail : '+String(e&&(e.message||e.code)||e).slice(0,220)+' (touche ici)')};
 window.__shell=Object.freeze({settings,backup,importFile:async()=>{if(await importFile())location.reload()},lock,status:()=>eng?'prête':engP?'en chargement':'arrêtée',reload:()=>{engP=null;startEngine()}});
 async function settings(){
+  if(GKEY()){const v=await ask("Réglages de l'IA","L'histoire et le réseau sont écrits par Gemini (gratuit, environ 500 demandes par jour). Photos : "+(PHOTOS()==='gemini'?'envoyées à Gemini (plus précis, mais elles partent chez Google).':'analysées sur cet appareil (rien n\'est envoyé).'),[
+      [PHOTOS()==='gemini'?'Photos : les analyser sur cet appareil (privé)':'Photos : les envoyer à Gemini (plus précis)','ph'],['Changer la clé Gemini','key'],["Arrêter Gemini (revenir à l'IA de l'appareil)",'off'],['Fermer',null,1]]);
+    if(v==='ph'){lss('ec_photos',PHOTOS()==='gemini'?'local':'gemini');pill(PHOTOS()==='gemini'?'Photos envoyées à Gemini':'Photos analysées sur l\'appareil');setTimeout(()=>pill(''),2500)}
+    else if(v==='key')geminiSetup();else if(v==='off'){lss('ec_gemini_key',null);location.reload()}return}
+  const g=await ask("Réglages de l'IA","Recommandé : Gemini, l'IA gratuite de Google. Elle écrit bien mieux que l'IA de l'appareil. Le texte de l'histoire part chez Google ; les photos restent sur l'appareil, sauf si tu choisis le contraire.",[['Utiliser Gemini (clé gratuite)','g'],["Autres choix d'IA (sur l'appareil)",'x'],['Fermer',null,1]]);
+  if(g==='g'){await resetEngine();return geminiSetup()}if(g!=='x')return;
   if(OLL()){const v=await ask("Réglages de l'IA","IA utilisée : Ollama sur ce PC, modèle « "+OLL()+" ».",[...['gemma3:4b','gemma3:12b'].filter(x=>x!==OLL()).map(x=>['Passer au modèle '+x,'o:'+x]),["Tester Ollama",'test'],["Arrêter Ollama (revenir à l'IA du navigateur)",'off'],['Fermer',null,1]]);
     if(v==='off'){lss('ec_ollama',null);location.reload()}else if(v==='test')testOllama();else if(v&&v.startsWith('o:')){lss('ec_ollama',v.slice(2));testOllama()}return}
   const st=eng?'prête':engP?'en chargement':'arrêtée';
