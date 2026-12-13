@@ -160,7 +160,7 @@ async function runLLM(msgs,json){
 async function runLLM2(msgs,json){
   let e=await startEngine();
   if(e.fake){await new Promise(r=>setTimeout(r,300));const u=msgs[msgs.length-1].content;
-    if(/ACTION DE LA JOUEUSE/.test(u))return{text:JSON.stringify({recit:[{qui:'narrateur',texte:"(IA d'essai) La musique résonne sur le Boneyard."}],minutes:5,reseau:{},suggestions:['Danser']}),truncated:false};
+    if(/ACTION DE LA JOUEUSE|VIENT DE FAIRE OU DIRE/.test(u))return{text:JSON.stringify({recit:[{qui:'narrateur',texte:"(IA d'essai) La musique résonne sur le Boneyard."}],minutes:5,reseau:{},suggestions:['Danser']}),truncated:false};
     return{text:json?'{}':"Photo : une jeune femme sur la plage au coucher du soleil.",truncated:false}}
   const ctx=ctxOf(curModel()),other=msgs.slice(0,-1).reduce((a,x)=>a+x.content.length,0);
   let max=Math.max(4000,Math.floor((ctx-(json?1800:1300)-400)*2.3)-other);
@@ -210,9 +210,55 @@ function fixStory(text,prompt){
   const at=t=>String(t).replace(/^\s*@[\w.]+[\s,:]*/,'').replace(/@([A-Za-z0-9_]+)(?:[._][\w.]+)?/g,(m,a)=>a.length<=2?a.toUpperCase():a.charAt(0).toUpperCase()+a.slice(1));
   for(const k of['recit','intro'])if(Array.isArray(d[k])){d[k]=d[k].filter(it=>it&&!isMe(it.qui)).map(it=>({...it,texte:at(it.texte)}));if(!d[k].length)d[k]=[{qui:'narrateur',texte:'…'}]}
   return JSON.stringify(d)}
+function simplifyStory(p){
+  if(!/ACTION DE LA JOUEUSE : "/.test(p)||!/UNIVERS : /.test(p)||!/moteur narratif/.test(p))return null;
+  const blocks=p.split('\n\n');const hd=x=>x.split('\n')[0].replace(/\s*:\s*$/,'').trim();
+  const get=h=>{const b=blocks.find(x=>hd(x)===h);return b?b.split('\n').slice(1).join('\n').trim():''};
+  const uni=(p.match(/UNIVERS : [\s\S]*?(?=\n+(?:STYLE D'ÉCRITURE À RESPECTER : |JOUEUSE : ))/)||[''])[0].trim().slice(0,5000);
+  const joueuse=(p.match(/\nJOUEUSE : [^\n]*/)||[''])[0].trim().replace(/ Ses comptes :.*$/,'');
+  const moment=(p.match(/\nMOMENT : [^\n]*/)||[''])[0].trim();
+  const style=(p.match(/\nSTYLE D'ÉCRITURE À RESPECTER : [^\n]*/)||[''])[0].trim();
+  const tr=(p.match(/TRAME DE LA SAISON[\s\S]*?Règles de la trame[^\n]*/)||[''])[0];
+  const pn=(joueuse.match(/JOUEUSE : ([^.]+)/)||['','la joueuse'])[1];
+  const act=(p.match(/ACTION DE LA JOUEUSE : "([\s\S]*?)"(\n|$)/)||['',''])[1];
+  const regen=(p.match(/\(Ta réponse précédente[\s\S]*?\)/)||[''])[0];
+  const hasTrame=/"trame_etape"/.test(p);
+  const prompt=`Tu écris la suite d'une fiction interactive en français, en direct, comme une série télé. ${pn} est jouée par l'utilisatrice : tu ne la fais JAMAIS parler, penser, décider ni agir. Tu écris seulement ce que font et disent les AUTRES personnages et ce qui se passe autour.
+
+RÈGLES IMPORTANTES :
+- Respecte à la lettre le scénario, le caractère de chaque personnage et ses liens avec ${pn} (amis, ennemis, attirance…) tels qu'ils sont décrits ci-dessous. Un personnage ne change pas d'attitude sans raison.
+- Reste dans le lieu et le moment actuels : continue exactement la scène des derniers événements, avec seulement les personnages présents.
+- Les personnages parlent normalement, à voix haute ou bas, jamais avec des @pseudos.
+- Fiction pour adultes : bagarres, drames, jurons, romance et baisers permis ; une scène sexuelle se fait en ellipse. Les personnages sont majeurs, sauf ceux marqués MINEUR·E : jamais de romance, de flirt ni d'attirance les concernant.
+- Réponse COURTE : 2 à 4 éléments d'une à trois phrases, puis tu t'arrêtes pour laisser ${pn} réagir.
+
+${uni}
+${joueuse}
+${style}
+${moment}
+${tr?'\n'+tr+'\n':''}
+PERSONNAGES (utilise leur id dans "qui") :
+${get('PERSONNAGES')}
+
+RÉSUMÉ DE L'HISTOIRE :
+${get("RÉSUMÉ DE L'HISTOIRE")}
+
+FAITS À NE PAS OUBLIER :
+${get('FAITS À NE JAMAIS OUBLIER')}
+
+DERNIERS ÉVÉNEMENTS (la scène en cours) :
+${get("DERNIERS ÉVÉNEMENTS DE L'HISTOIRE")}
+
+CE QUE ${pn.toUpperCase()} VIENT DE FAIRE OU DIRE : "${act}"
+${regen}
+Écris la suite immédiate : les réactions des autres personnages à ce que ${pn} vient de faire. Les actions et descriptions vont dans "qui":"narrateur", les répliques d'un personnage dans "qui":"id du personnage".
+Réponds UNIQUEMENT avec ce JSON :
+{"recit":[{"qui":"narrateur ou id","texte":"..."}],"minutes":5,${hasTrame?'"trame_etape":null,"trame_note":null,':''}"memoire":[],"suggestions":["3 idées courtes d'actions pour ${pn}"]}`;
+  return prompt}
 function sampleFn(input,opts={}){
   const job=queue.then(async()=>{
     let msgs=typeof input==='string'?[{role:'user',content:input}]:Array.from(input||[]).map(m=>({role:m.role==='assistant'?'assistant':'user',content:String(m.content||'')}));
+    if(msgs.length===1&&lsg('ec_simple')!=='0'){const sp=simplifyStory(msgs[0].content);if(sp)msgs[0].content=sp}
     if(OLL()){const all0=msgs.map(m=>m.content).join(' ');const imgs=[];for(const b of(opts.images||[]))imgs.push(await b64(b));
       let r;try{r=await ollamaChat([{role:'system',content:SYS},...msgs],/JSON/.test(all0),imgs)}catch(err){pill('Erreur IA : '+String(err&&err.message||err).slice(0,200)+' (touche ici)');throw err}
       r.text=fixStory(r.text,all0);if(opts.onText)try{opts.onText({text:r.text,delta:r.text})}catch(e){}return r}
